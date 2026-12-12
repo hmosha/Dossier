@@ -179,6 +179,7 @@ pub struct SlotHealth {
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct Coverage {
+    pub locked_slots: Option<Vec<String>>,
     pub slots: Vec<String>,
     pub grid: BTreeMap<String, Vec<u32>>,
     pub secondary: BTreeMap<String, Vec<u32>>,
@@ -602,6 +603,10 @@ pub fn journal_before(account: &Account, before: i64) -> Result<Vec<Entry>, Fail
 
 pub fn cell(account: &Account, slot: &str, band: usize) -> Result<Vec<Held>, Failure> {
     listed(account, &format!("/render/admin/duels/catalog/{slot}/{band}"), "maps")
+}
+
+pub fn set_slot_lock(account: &Account, slot: &str, locked: bool) -> Result<Value, Failure> {
+    call(account, reqwest::Method::POST, "/render/admin/duels/slot-lock", Some(json!({ "slot": slot, "locked": locked })), None)
 }
 
 pub fn review(account: &Account, beatmap: i64, decision: &str, slot: Option<&str>, secondary: Option<Option<&str>>, grade: Option<(&str, &[String])>, reason: &str) -> Result<Value, Failure> {

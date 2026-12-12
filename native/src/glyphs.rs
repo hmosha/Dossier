@@ -10,6 +10,8 @@ pub enum Icon {
     Play,
     Star,
     Clock,
+    Lock,
+    Unlock,
     Heart,
     Trophy,
     Chart,
@@ -65,6 +67,8 @@ fn drawn(icon: Icon) -> &'static [u8] {
         Icon::Chain => include_bytes!("../assets/icons/link-2.svg"),
         Icon::Play => include_bytes!("../assets/icons/play.svg"),
         Icon::Star => include_bytes!("../assets/icons/star-filled.svg"),
+        Icon::Lock => include_bytes!("../assets/icons/lock.svg"),
+        Icon::Unlock => include_bytes!("../assets/icons/unlock.svg"),
         Icon::Clock => include_bytes!("../assets/icons/clock.svg"),
         Icon::Heart => include_bytes!("../assets/icons/heart-filled.svg"),
         Icon::Trophy => include_bytes!("../assets/icons/trophy.svg"),
@@ -167,7 +171,7 @@ mod tests {
 
     #[test]
     fn every_icon_is_a_stroked_svg_from_the_set() {
-        for icon in [Icon::Chevron, Icon::Target, Icon::Keys, Icon::Chain, Icon::Play, Icon::Star, Icon::Clock, Icon::Heart, Icon::Trophy, Icon::Chart, Icon::News, Icon::Send, Icon::Gear, Icon::Calendar, Icon::Flame, Icon::Swords, Icon::External, Icon::Compare, Icon::Up, Icon::Down, Icon::Search, Icon::Film, Icon::Flag, Icon::Metronome, Icon::Person, Icon::Mapper, Icon::Chat, Icon::Circle, Icon::Refresh, Icon::Check, Icon::Warn, Icon::Right, Icon::Plus, Icon::Close, Icon::Pool, Icon::Copy, Icon::File, Icon::Shapes, Icon::Medal, Icon::Bell, Icon::Undo, Icon::Redo, Icon::Link, Icon::Sliders, Icon::People, Icon::Globe, Icon::Ban, Icon::Eye, Icon::Scale, Icon::Volume, Icon::Download, Icon::Help] {
+        for icon in [Icon::Chevron, Icon::Target, Icon::Keys, Icon::Chain, Icon::Play, Icon::Star, Icon::Clock, Icon::Lock, Icon::Unlock, Icon::Heart, Icon::Trophy, Icon::Chart, Icon::News, Icon::Send, Icon::Gear, Icon::Calendar, Icon::Flame, Icon::Swords, Icon::External, Icon::Compare, Icon::Up, Icon::Down, Icon::Search, Icon::Film, Icon::Flag, Icon::Metronome, Icon::Person, Icon::Mapper, Icon::Chat, Icon::Circle, Icon::Refresh, Icon::Check, Icon::Warn, Icon::Right, Icon::Plus, Icon::Close, Icon::Pool, Icon::Copy, Icon::File, Icon::Shapes, Icon::Medal, Icon::Bell, Icon::Undo, Icon::Redo, Icon::Link, Icon::Sliders, Icon::People, Icon::Globe, Icon::Ban, Icon::Eye, Icon::Scale, Icon::Volume, Icon::Download, Icon::Help] {
             let said = std::str::from_utf8(drawn(icon)).unwrap();
             assert!(said.contains("<svg") && said.contains("stroke=\"currentColor\""), "{icon:?}");
         }

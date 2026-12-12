@@ -168,6 +168,17 @@ fn run_mania(replay: &dossier_replay::Replay, beatmap: &dossier_beatmap::Beatmap
     })
 }
 
+// Keep the fractional time left over when a display tick lands after a frame
+// deadline. After a stall, resume from now without drawing a backlog.
+fn frame_due(next: &mut Option<Instant>, now: Instant, step: Duration) -> bool {
+    let deadline = next.unwrap_or(now);
+    if now + step / 10 < deadline {
+        return false;
+    }
+    *next = Some(if now >= deadline + step { now + step } else { deadline + step });
+    true
+}
+
 fn roll(control: &Control, push: &mut dyn FnMut(Frame) -> bool, (from_ms, to_ms): (f64, f64), rate: f64, (start, once): (f64, bool), draw: impl Fn(f64) -> dossier_render::Pixmap) -> Result<(), String> {
     let rate = rate.max(0.01);
     let step = Duration::from_secs_f64(1.0 / FPS);
@@ -177,7 +188,7 @@ fn roll(control: &Control, push: &mut dyn FnMut(Frame) -> bool, (from_ms, to_ms)
     let mut eased_since: Option<(Instant, f64, bool)> = None;
     let mut was_paused = false;
     let mut first = true;
-    let mut drawn: Option<Instant> = None;
+    let mut next_frame = None;
     let reel = crate::film::reel();
     loop {
         if control.stopped() {
@@ -227,10 +238,9 @@ fn roll(control: &Control, push: &mut dyn FnMut(Frame) -> bool, (from_ms, to_ms)
             control.settled.store(true, Ordering::SeqCst);
             continue;
         }
-        if !asked || drawn.is_some_and(|at| now.duration_since(at) < step.mul_f64(0.9)) {
+        if !asked || !frame_due(&mut next_frame, now, step) {
             continue;
         }
-        drawn = Some(now);
         let pixmap = draw(at_ms);
         let rgba = pixmap.take();
         let frame = crate::film::Frame::new(reel, SIZE.0, SIZE.1, rgba);
@@ -276,6 +286,22 @@ pub fn dim_at(t: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preview_keeps_its_rate_between_display_ticks() {
+        let start = Instant::now();
+        let step = Duration::from_secs_f64(1.0 / FPS);
+        for hz in [60, 75, 120, 144, 165, 240] {
+            let mut next = None;
+            let count = (0..hz * 10).filter(|tick| {
+                frame_due(&mut next, start + Duration::from_secs_f64(*tick as f64 / hz as f64), step)
+            }).count();
+            assert_eq!(count, 600, "{hz} Hz");
+            let resume = start + Duration::from_secs(30);
+            assert!(frame_due(&mut next, resume, step));
+            assert!(!frame_due(&mut next, resume + Duration::from_millis(2), step));
+        }
+    }
 
     #[test]
     fn suspended_renderer_waits_for_resume_and_stop_wakes_the_worker() {

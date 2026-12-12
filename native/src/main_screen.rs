@@ -156,6 +156,7 @@ pub enum Message {
     Reading(library::Reading),
     Refreshed(Library),
     WatchTick,
+    CheckReplayVideo,
     AwayCheck,
     HistoryTick,
     AutoNext,
@@ -1808,6 +1809,11 @@ impl Main {
         if self.library.is_some() {
             parts.push(Subscription::run_with(crate::sources::Watch::of(&self.settings.sources), crate::sources::watching).map(Message::Watched));
         }
+        if !self.gallery && !self.hidden && !self.minimized && self.overlay == Overlay::None
+            && self.open_video.is_none() && !self.render_running() && !self.store.videos.is_empty()
+        {
+            parts.push(iced::time::every(Duration::from_millis(500)).map(|_| Message::CheckReplayVideo));
+        }
         if self.library.is_some() && !self.refreshing {
             if self.watch_behind() {
                 parts.push(iced::time::every(Duration::from_secs(1)).map(|_| Message::WatchTick));
@@ -2274,6 +2280,7 @@ impl Main {
                 Effect::Post(_) if offline => Task::done(wrap(K::Posted(Err("offline".to_owned())))),
                 Effect::Post(post) => ui::in_thread(move || {
                     let said = match post {
+                        Post::SetSlotLock(slot, locked) => crate::desk::set_slot_lock(&account, &slot, locked),
                         Post::Review { beatmap, decision, slot, secondary, grade, reason } => crate::desk::review(&account, beatmap, decision, slot.as_deref(), secondary.as_ref().map(Option::as_deref), grade.as_ref().map(|(tier, marks)| (tier.as_str(), marks.as_slice())), &reason),
                         Post::Label { cell, beatmap, label, reason } => crate::desk::label(&account, &cell, beatmap, &label, &reason),
                         Post::Tournament { name, year, pool, reason } => crate::desk::tournament(&account, &name, year, &pool, &reason),
@@ -3242,6 +3249,17 @@ impl Main {
                 self.choose(next)
             }
             Message::WatchTick => self.watch_settle(),
+            Message::CheckReplayVideo => {
+                if self.overlay == Overlay::None && self.open_video.is_none() && !self.render_running() {
+                    if let Some(at) = self.chosen_entry().and_then(|entry| self.replay_video(entry)) {
+                        let path = self.store.videos[at].path.clone();
+                        if matches!(path.try_exists(), Ok(false)) {
+                            self.forget_local_video(&path);
+                        }
+                    }
+                }
+                Task::none()
+            }
             Message::AwayCheck => {
                 self.go_away(Instant::now());
                 Task::none()
@@ -6142,6 +6160,18 @@ impl Main {
         row![left, container(right).width(220.0)].spacing(20).align_y(iced::alignment::Vertical::Bottom).into()
     }
 
+    fn replay_video(&self, entry: &Entry) -> Option<usize> {
+        self.store.videos.iter().position(|v| v.replay == entry.path
+            || (!v.replay_hash.is_empty() && v.replay_hash == entry.replay_hash))
+    }
+
+    fn forget_local_video(&mut self, path: &Path) {
+        if self.rendering.as_ref().is_some_and(|job| matches!(job.last(), Some(Step::Saved(out, _)) if out == path)) {
+            self.rendering = None;
+        }
+        self.store.forget(path);
+    }
+
     fn action(&self, entry: &Entry) -> Element<'_, Message> {
         let w = &self.words;
         let busy = self.rendering.as_ref().is_some_and(|r| !r.is_over());
@@ -6153,11 +6183,7 @@ impl Main {
                 .align_y(iced::Center)
                 .into();
         }
-        let rendered = self
-            .store
-            .videos
-            .iter()
-            .position(|v| v.replay == entry.path || (!v.replay_hash.is_empty() && v.replay_hash == entry.replay_hash));
+        let rendered = self.replay_video(entry);
         match (rendering_this, fetching_this, rendered) {
             (Some(rendering), _, _) if !rendering.is_over() => self.render_button(rendering),
             (Some(rendering), _, None) => self.render_button(rendering),

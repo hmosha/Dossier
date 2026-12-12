@@ -1,4 +1,33 @@
 #[test]
+fn removing_the_local_video_clears_the_saved_action_for_the_selected_replay() {
+    use super::{Message, Overlay, Rendering, Step};
+    let (_, mut main) = crate::gallery::main_states(crate::lang::Lang::En).into_iter().next().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    main.store = crate::videos::Store::at(dir.path().join("videos.json"));
+    main.overlay = Overlay::None;
+    main.open_video = None;
+    let entry = main.chosen_entry().unwrap().clone();
+    let out = dir.path().join("finished.mp4");
+    let media = crate::videos::Probe { length_ms: 1000, width: 1280, height: 720, fps: 60.0 };
+    for external in [false, true] {
+        std::fs::write(&out, b"test").unwrap();
+        main.store.add(crate::videos::Video::from_render(&entry, out.clone(), 1000, 1280, 720, 60.0));
+        main.rendering = Some(Rendering { path: entry.path.clone(), reached: vec![Step::Saved(out.clone(), media)], out: Some(out.clone()) });
+        let _ = main.update(Message::CheckReplayVideo);
+        assert_eq!(main.replay_video(&entry), Some(0));
+        std::fs::remove_file(&out).unwrap();
+        if external {
+            let _ = main.update(Message::CheckReplayVideo);
+        } else {
+            main.open_video = Some(0);
+            let _ = main.update(Message::DeleteVideo);
+        }
+        assert!(main.rendering.is_none());
+        assert_eq!(main.replay_video(&entry), None);
+    }
+}
+
+#[test]
 fn opening_a_video_shows_loading_and_ignores_cancelled_or_replaced_results() {
     use super::{Message, Overlay};
     let (_, mut main) = crate::gallery::main_states(crate::lang::Lang::En).into_iter().find(|(name, _)| name == "main-player").unwrap();

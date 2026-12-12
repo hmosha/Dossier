@@ -221,6 +221,7 @@ pub fn sheet_cell(row: usize, column: usize) -> String {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Post {
+    SetSlotLock(String, bool),
     Review { beatmap: i64, decision: &'static str, slot: Option<String>, secondary: Option<Option<String>>, grade: Option<(String, Vec<String>)>, reason: String },
     Label { cell: Cell, beatmap: Option<i64>, label: String, reason: String },
     Tournament { name: String, year: i32, pool: String, reason: String },
@@ -361,6 +362,7 @@ pub enum Message {
     SheetPaste(usize, usize, String),
     SheetPasted(usize, usize, String),
     SheetNext(usize, usize),
+    SetSlotLock(String, bool),
     Fold(String),
     FoldReserve,
     UnfoldAll,
@@ -657,6 +659,11 @@ impl State {
 
     fn journal_shown(&self) -> Vec<&desk::Entry> {
         self.desk.journal.iter().filter(|entry| self.journal_kind.holds(&entry.action) && self.journal_person.is_none_or(|player| entry.actor == player)).collect()
+    }
+
+    fn locked(&self, slot: &str) -> bool {
+        self.desk.coverage.as_ref().and_then(|c| c.locked_slots.as_ref())
+            .is_some_and(|locks| locks.iter().any(|key| key == slot))
     }
 
     fn post(&mut self, post: Post) -> Vec<Effect> {
@@ -1006,6 +1013,10 @@ impl State {
                 Vec::new()
             }
             Message::AddMap => {
+                if self.map_slot.as_ref().is_some_and(|s| self.locked(s)) {
+                    self.map_failed = Some(w.t("desk-slot-locked"));
+                    return Vec::new();
+                }
                 let Some(beatmap) = desk::read_map(&self.map_link) else { return Vec::new() };
                 if self.posting || self.about(beatmap).is_some_and(|found| !found.standard) { return Vec::new(); }
                 self.refreshing = None;
@@ -1060,6 +1071,7 @@ impl State {
             Message::OpenInGame(beatmap) => vec![Effect::Open(game_page(beatmap))],
             Message::Discover => {
                 let Some((slot, band)) = self.band.clone() else { return Vec::new() };
+                if self.locked(&slot) { return Vec::new(); }
                 let reason = w.with("desk-discover-reason", &[("slot", slot.clone()), ("band", band_name(w, band))]);
                 self.post(Post::Discover { slot, band, reason })
             }
@@ -1271,6 +1283,11 @@ impl State {
                 if self.posting || self.loading { return Vec::new(); }
                 let Some(task) = self.task() else { return Vec::new() };
                 let secondary = matches!(decision, "APPROVE" | "MOVE").then(|| self.secondary_for(task)).map(|pick| pick.filter(|pick| Some(pick) != slot.as_ref().or(task.slot.as_ref())));
+                if [task.slot.as_ref(), task.secondary.as_ref(), slot.as_ref(), secondary.as_ref().and_then(Option::as_ref)]
+                    .into_iter().flatten().any(|key| self.locked(key)) {
+                    self.failed = Some(w.t("desk-slot-locked"));
+                    return Vec::new();
+                }
                 let grade = matches!(decision, "APPROVE" | "MOVE").then(|| (self.tier_for(task), self.marks_for(task)));
                 let beatmap = task.map.beatmap_id;
                 let post = Post::Review { beatmap, decision, slot, secondary, grade, reason: self.reason.trim().to_owned() };
@@ -1314,6 +1331,10 @@ impl State {
                         let mut effects = vec![Effect::Load];
                         if let Some((slot, band)) = &self.band { effects.push(Effect::Cell(slot.clone(), *band)); }
                         effects
+                    }
+                    Err(why) if why == "SLOT_LOCKED" => {
+                        self.failed = Some(w.t("desk-slot-locked"));
+                        vec![Effect::Load]
                     }
                     Err(why) if why == "NOTHING_NEW" => {
                         self.nothing_new = true;
@@ -1701,6 +1722,11 @@ impl State {
                 Vec::new()
             }
             Message::SheetNext(row, column) => vec![Effect::Focus(sheet_cell(row + 1, column))],
+            Message::SetSlotLock(slot, locked) => {
+                if self.loading || self.desk.coverage.as_ref().and_then(|c| c.locked_slots.as_ref()).is_none()
+                    || self.locked(&slot) == locked { return Vec::new(); }
+                self.post(Post::SetSlotLock(slot, locked))
+            }
             Message::Fold(slot) => {
                 if !self.folded.remove(&slot) {
                     self.folded.insert(slot);
@@ -1776,6 +1802,7 @@ impl State {
 
 fn add_failure(w: &Words, why: &str) -> String {
     match why {
+        "SLOT_LOCKED" => w.t("desk-slot-locked"),
         "MAP_NOT_FOUND" | "NOT_STANDARD" | "MAP_LENGTH" | "TRIMMED" | "NO_FILE" | "PARSE_FAILED" | "REJECTED_STAYS" | "UNKNOWN_SLOT" | "SERVICE_RECOVERING" | "FORBIDDEN" | "STARS_RANGE" => {
             w.t(&format!("desk-add-map-{}", why.to_lowercase().replace('_', "-")))
         }
@@ -2263,7 +2290,10 @@ fn task_detail<'a>(w: &Words, state: &'a State, task: &Task, k: f32, wide: f32) 
         }
     }
     let ready = !state.posting;
-    let ask = |message: Message| ready.then_some(message);
+    let ask = |message: Message| {
+        let blocked = matches!(&message, Message::Decide(_, Some(slot)) if state.locked(slot));
+        (ready && !blocked).then_some(message)
+    };
     let (caption, question, answers): (String, String, Element<'a, Message>) = match (task.kind.as_str(), task.slot.clone()) {
         ("review", Some(slot)) if state.moving => {
             let mut buttons = row![].spacing(6).align_y(Alignment::Center);
@@ -2318,7 +2348,11 @@ fn task_detail<'a>(w: &Words, state: &'a State, task: &Task, k: f32, wide: f32) 
     let reason = column![words(w.t("desk-reason"), 13.0 * k, MUTED), field_k(String::new(), &state.reason, Message::Reason, k)].spacing(6);
     let _ = caption;
     let guide_slot = (!state.moving).then(|| task.slot.as_deref()).flatten().filter(|slot| slot_rule(w, slot).is_some());
-    let decision: Element<'a, Message> = if state.slot_guide {
+    let locked = task.slot.iter().chain(task.secondary.iter()).any(|slot| state.locked(slot));
+    let decision: Element<'a, Message> = if locked {
+        row![glyph(Icon::Lock, 18.0 * k, ACCENT), words(w.t("desk-slot-locked"), 15.0 * k, MUTED)]
+            .spacing(8).align_y(Alignment::Center).into()
+    } else if state.slot_guide {
         if let Some(slot) = guide_slot {
             container(slot_guide_view(w, slot, "desk-back", k))
                 .width(Length::Fill)
@@ -2469,7 +2503,7 @@ fn secondary_row<'a>(w: &Words, state: &State, task: &Task, k: f32) -> Element<'
         let on = chosen.as_ref() == Some(&slot);
         let suggested = hint.as_ref().is_some_and(|odds| odds.slot == slot);
         let made = button(container(tag(&slot, k)).center_y(30.0 * k)).padding([0.0, 5.0 * k]).style(quiet(on || suggested, 9.0));
-        chips = chips.push(if state.posting { made } else { made.on_press(Message::Secondary(Some(slot))) });
+        chips = chips.push(if state.posting || state.locked(&slot) { made } else { made.on_press(Message::Secondary(Some(slot))) });
     }
     chips = chips.push(chip_k(w.t("desk-secondary-none"), chosen.is_none(), Message::Secondary(None), k));
     let body = column![words(w.t("desk-secondary"), 13.0 * k, FAINT), chips.wrap().vertical_spacing(6)].spacing(6);
@@ -2480,7 +2514,7 @@ fn spare_slots<'a>(w: &Words, state: &State, decision: &'static str, ready: bool
     let mut chips = row![].spacing(6).align_y(Alignment::Center);
     for slot in state.reserve() {
         let made = button(container(tag(&slot, k)).center_y(32.0 * k)).padding([0.0, 6.0 * k]).style(quiet(false, 9.0));
-        chips = chips.push(with_slot_rule(w, &slot, made.on_press_maybe(ready.then(|| Message::Decide(decision, Some(slot.clone()))))));
+        chips = chips.push(with_slot_rule(w, &slot, made.on_press_maybe((ready && !state.locked(&slot)).then(|| Message::Decide(decision, Some(slot.clone()))))));
     }
     column![words(w.t("desk-reserve"), 13.0 * k, FAINT), chips.wrap().vertical_spacing(6)].spacing(6).into()
 }
@@ -3257,7 +3291,7 @@ fn cell_view<'a>(w: &Words, state: &'a State, coverage: &desk::Coverage, slot: &
     let search = button(container(if state.posting { busy(w, state, k) } else { row![glyph(Icon::Download, 16.0 * k, INK), strong(w.t("desk-search"), 14.0 * k, INK), meta_pill(range, k)].spacing(8).align_y(Alignment::Center).into() }).center_x(Length::Fill).center_y(40.0 * k))
         .padding(0)
         .style(ui::button_faded(theme::primary))
-        .on_press_maybe((!state.posting).then_some(Message::Discover));
+        .on_press_maybe((!state.posting && !state.locked(slot)).then_some(Message::Discover));
     let more = column![
         line_button_k(w.t("desk-add-map-here"), (!state.posting).then_some(Message::AddingMap(true)), k),
         line_button_k(w.t("desk-label-waiting"), Some(Message::Tab(Tab::Queue)), k),
@@ -3444,7 +3478,7 @@ fn add_map_view<'a>(w: &Words, state: &'a State, k: f32) -> Element<'a, Message>
     let mut slots = row![].spacing(6).align_y(Alignment::Center);
     for slot in state.catalog_slots().iter().map(String::as_str) {
         let on = state.map_slot.as_deref() == Some(slot);
-        slots = slots.push(button(container(tag(slot, k)).center_y(34.0 * k)).padding([0.0, 5.0 * k]).style(quiet(on, 9.0)).on_press(Message::MapSlot(Some(slot.to_owned()))));
+        slots = slots.push(button(container(tag(slot, k)).center_y(34.0 * k)).padding([0.0, 5.0 * k]).style(quiet(on, 9.0)).on_press_maybe((!state.locked(slot)).then(|| Message::MapSlot(Some(slot.to_owned())))));
     }
     slots = slots.push(chip_k(w.t("desk-map-slot-model"), state.map_slot.is_none(), Message::MapSlot(None), k));
     let close = ui::close_square((!state.posting).then_some(Message::AddingMap(false)), ui::CLOSE_SIDE * k);
@@ -3513,12 +3547,25 @@ fn catalog_view<'a>(w: &Words, state: &'a State, wide: f32, k: f32) -> Element<'
         }
         let on_row = chosen.is_some_and(|(held, _)| held == slot);
         let label = row![tag(slot, k), container(one_line(skill(w, slot), 12.5 * k, if on_row { INK } else { MUTED }, theme::SANS)).width(Length::Fill).clip(true)].spacing(8).align_y(Alignment::Center);
-        let label = button(label).padding(0).width(label_wide).style(ui::button_faded(|_, status| button::Style {
+        let lock_width = 26.0 * k;
+        let label = button(label).padding(0).width(label_wide - lock_width).style(ui::button_faded(|_, status| button::Style {
             background: matches!(status, button::Status::Hovered | button::Status::Pressed).then(|| Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.04))),
             border: Border { radius: 6.0.into(), ..Border::default() },
             ..button::Style::default()
         })).on_press(Message::Fold(slot.to_owned()));
-        let mut line = row![with_slot_rule(w, slot, label)].spacing(5).align_y(Alignment::Center);
+        let mut heading = row![with_slot_rule(w, slot, label)].align_y(Alignment::Center);
+        if coverage.locked_slots.is_some() {
+            let locked = state.locked(slot);
+            let icon = if locked { Icon::Lock } else { Icon::Unlock };
+            let toggle = button(glyph(icon, 16.0 * k, if locked { ACCENT } else { MUTED }))
+                .width(lock_width).padding(5.0 * k).style(quiet(locked, 6.0))
+                .on_press_maybe((!state.posting && !state.loading).then(|| Message::SetSlotLock(slot.to_owned(), !locked)));
+            heading = heading.push(ui::tip(toggle, w.t(if locked { "desk-slot-unlock" } else { "desk-slot-lock" })));
+        } else {
+            let unavailable = container(glyph(Icon::Lock, 16.0 * k, MUTED)).center_x(lock_width).center_y(lock_width);
+            heading = heading.push(ui::tip(unavailable, w.t("desk-slot-unavailable")));
+        }
+        let mut line = row![heading].spacing(5).align_y(Alignment::Center);
         let slot_health = coverage.health.get(slot);
         let mut sum = 0u32;
         for band in 0..desk::BANDS.len() {
@@ -3567,19 +3614,8 @@ fn catalog_view<'a>(w: &Words, state: &'a State, wide: f32, k: f32) -> Element<'
             Some(sh) => {
                 eff_sum += u32::from(sh.score);
                 eff_count += 1;
-                let tip_text = w.with(
-                    "desk-slot-health-tip",
-                    &[
-                        ("ready", sh.ready.to_string()),
-                        ("total", desk::BANDS.len().to_string()),
-                        ("mappers", sh.mappers.to_string()),
-                        ("issues", sh.issues.to_string()),
-                    ],
-                );
-                ui::tip(
-                    container(strong(format!("{}%", sh.score), 13.0 * k, health_colour(sh.score))).center_x(eff_wide).center_y(cell_high),
-                    tip_text,
-                )
+                container(strong(format!("{}%", sh.score), 13.0 * k, health_colour(sh.score)))
+                    .center_x(eff_wide).center_y(cell_high).into()
             }
             None => container(words("—".to_owned(), 13.0 * k, FAINT)).center_x(eff_wide).center_y(cell_high).into(),
         };
@@ -5146,6 +5182,22 @@ mod tests {
         assert!(state.update(Message::About(42, None), &w).is_empty(), "a failed lookup waits before trying again");
         state.missed_at.insert(42, std::time::Instant::now() - ABOUT_RETRY - std::time::Duration::from_secs(1));
         assert_eq!(state.update(Message::PresenceTick, &w), vec![Effect::About(42)], "and is tried again after a minute");
+    }
+
+    #[test]
+    fn locks_require_server_support_and_prevent_moves_in_both_directions() {
+        let w = Words::new(crate::lang::Lang::En);
+        let mut state = State::default();
+        let toggle = || Message::SetSlotLock("NM1".into(), false);
+        assert!(state.step(toggle(), &w).is_empty());
+        state.desk.coverage = Some(desk::Coverage { locked_slots: Some(vec!["NM1".into()]), ..Default::default() });
+        state.desk.tasks = vec![Task { kind: "review".into(), slot: Some("NM2".into()), ..Default::default() }];
+        assert!(state.step(Message::Decide("MOVE", Some("NM1".into())), &w).is_empty());
+        assert_eq!(state.failed, Some(w.t("desk-slot-locked")));
+        state.desk.tasks[0].slot = Some("NM1".into());
+        assert!(state.step(Message::Decide("REJECT", None), &w).is_empty());
+        assert_eq!(state.step(toggle(), &w), vec![Effect::Post(Post::SetSlotLock("NM1".into(), false))]);
+        assert!(state.locked("NM1"));
     }
 
     #[test]

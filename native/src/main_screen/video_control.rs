@@ -342,8 +342,8 @@ impl Main {
                 self.open_video = None;
                 self.mini_player = false;
                 self.shut_cinema();
-                if videos::to_bin(&video.path).is_ok() || !video.path.exists() {
-                    self.store.forget(&video.path);
+                if videos::to_bin(&video.path).is_ok() || matches!(video.path.try_exists(), Ok(false)) {
+                    self.forget_local_video(&video.path);
                 }
                 Task::none()
             }
